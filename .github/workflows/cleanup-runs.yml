@@ -1,0 +1,24 @@
+name: Cleanup old workflow runs
+on:
+  schedule:
+    # Každou středu ve 02:37 UTC (minimální zátěž serverů GitHubu)
+    - cron: '37 2 * * 3'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete old workflow runs
+        uses: Mattraks/delete-workflow-runs@v2.1.0
+        with:
+          token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          retain_days: 14
+          keep_minimum_runs: 10
+          # Smaže pouze ukončené běhy (ochrání běžící a čekající)
+          check_run_conclusion: true
