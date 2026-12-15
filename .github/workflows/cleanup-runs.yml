@@ -18,7 +18,7 @@ jobs:
         with:
           token: ${{ github.token }}
           repository: ${{ github.repository }}
-          retain_days: 14
+          retain_days: 7
           keep_minimum_runs: 10
           # Smaže pouze ukončené běhy (ochrání běžící a čekající)
           check_run_conclusion: true
