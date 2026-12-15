@@ -1,9 +1,9 @@
 name: watchdog_ovladani_rele
 on:
-  schedule:
-    - cron: "10 23 * * *" # 0:10 SEČ (následující den) / 1:10 SELČ (následující den)
-    - cron: "10 15 * * *" # 16:10 SEČ / 17:10 SELČ
-    - cron: "0 8 * * *"   # 09:00 SEČ / 10:00 SELČ
+#  schedule:
+#    - cron: "10 23 * * *" # 0:10 SEČ (následující den) / 1:10 SELČ (následující den)
+#    - cron: "10 15 * * *" # 16:10 SEČ / 17:10 SELČ
+#    - cron: "0 8 * * *"   # 09:00 SEČ / 10:00 SELČ
   workflow_dispatch:
 permissions:
   contents: write
