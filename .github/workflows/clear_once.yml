@@ -2,7 +2,7 @@ name: clear_once
 on:
   schedule:
     # Každou středu ve 02:37 UTC (minimální zátěž serverů GitHubu)
-    - cron: '37 2 * * 3'
+#    - cron: '37 2 * * 3'
   workflow_dispatch:
 
 permissions:
