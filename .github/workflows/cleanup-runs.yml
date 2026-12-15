@@ -1,4 +1,4 @@
-name: Cleanup old workflow runs
+name: cleanup-runs
 on:
   schedule:
     # Každou středu ve 02:37 UTC (minimální zátěž serverů GitHubu)
