@@ -1,0 +1,52 @@
+name: clear_once
+on:
+  schedule:
+    # Každou středu ve 02:37 UTC (minimální zátěž serverů GitHubu)
+    - cron: '37 2 * * 3'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clean old and stuck workflow runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          # Hranice 7 dnů zpět
+          CUTOFF=$(date -u -d "7 days ago" +"%Y-%m-%dT%H:%M:%SZ")
+          echo "Mažu běhy starší než: $CUTOFF (nechávám 10 nejnovějších pro každé workflow)"
+
+          # Načte všechny běhy napříč všemi stránkami
+          ALL_RUNS=$(gh api "repos/$REPO/actions/runs?per_page=100" --paginate --slurp | jq '[.[].workflow_runs[]]')
+
+          # 1. Zruší a smaže staré zaseknuté běhy (queued / in_progress / waiting starší než 7 dnů)
+          stuck_ids=$(echo "$ALL_RUNS" | jq -r ".[] | select(.status != \"completed\" and .created_at < \"$CUTOFF\") | .id")
+          for id in $stuck_ids; do
+            echo "Ruším a mažu zaseknutý běh ID: $id"
+            gh api -X POST "repos/$REPO/actions/runs/$id/cancel" || true
+            sleep 1
+            gh api -X DELETE "repos/$REPO/actions/runs/$id" || true
+          done
+
+          # 2. Smaže všechny ukončené běhy starší 7 dnů (nechá vždy 10 nejnovějších u každého workflow)
+          run_ids=$(echo "$ALL_RUNS" | jq -r "
+            group_by(.path)
+            | map(
+                sort_by(.created_at) | reverse
+                | .[10:]
+                | .[]
+                | select(.status == \"completed\" and .created_at < \"$CUTOFF\")
+              )
+            | .[].id
+          ")
+
+          for id in $run_ids; do
+            echo "Mažu starý běh ID: $id"
+            gh api -X DELETE "repos/$REPO/actions/runs/$id"
+          done
