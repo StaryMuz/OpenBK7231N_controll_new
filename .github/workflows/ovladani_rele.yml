@@ -36,6 +36,5 @@ jobs:
           MQTT_USER:          ${{ secrets.MQTT_USER }}
           MQTT_PASS:          ${{ secrets.MQTT_PASS }}
           MQTT_BASE:          ${{ secrets.MQTT_BASE }}
-          MY_PAT:             ${{ secrets.MY_PAT }}
       - name: Debug – list files
         run: ls -la
