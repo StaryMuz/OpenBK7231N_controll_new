@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+  actions: write
 jobs:
   run:
     runs-on: ubuntu-22.04
@@ -26,6 +27,8 @@ jobs:
         run: python ovladani_rele.py
         # ?? Script si sám řídí intervaly mezi jednotlivými cykly
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID:   ${{ secrets.TELEGRAM_CHAT_ID }}
           MQTT_BROKER:        ${{ secrets.MQTT_BROKER }}
@@ -34,6 +37,5 @@ jobs:
           MQTT_PASS:          ${{ secrets.MQTT_PASS }}
           MQTT_BASE:          ${{ secrets.MQTT_BASE }}
           MY_PAT:             ${{ secrets.MY_PAT }}
-          GITHUB_REPOSITORY:  ${{ github.repository }}
       - name: Debug – list files
         run: ls -la
