@@ -1,4 +1,3 @@
-
 name: watchdog_ovladani_rele
 concurrency:
   group: watchdog_ovladani_rele
