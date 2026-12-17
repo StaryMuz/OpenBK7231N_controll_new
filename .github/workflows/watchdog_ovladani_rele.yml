@@ -54,7 +54,7 @@ jobs:
       - name: Wait until 4 hours from start
         env:
           STARTED_AT: ${{ steps.start_time.outputs.started_at }}
-        run: python3 -c "import os,time; target=int(os.environ['STARTED_AT'])+14400; remaining=max(0,target-time.time()); print(f'Čekám ještě {remaining:.0f} sekund do dalšího watchdogu.'); time.sleep(remaining)"
+        run: python3 -c "import os,time; target=int(os.environ['STARTED_AT'])+3600; remaining=max(0,target-time.time()); print(f'Čekám ještě {remaining:.0f} sekund do dalšího watchdogu.'); time.sleep(remaining)"
       - name: Start next watchdog run
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
