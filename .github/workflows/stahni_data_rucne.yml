@@ -1,4 +1,7 @@
 name: stahni_data_rucne
+concurrency:
+  group: stahni_data_ote
+  cancel-in-progress: false
 on:
   workflow_dispatch:
 permissions:
@@ -30,5 +33,20 @@ jobs:
           git config --global user.name "github-actions"
           git config --global user.email "github-actions@github.com"
           git add ceny_ote.csv
-          git commit -m "Aktualizace CSV s cenami" || echo "Žádné změny – commit se neprovádí."
-          git push || echo "Nic k pushnutí."
+          if git diff --cached --quiet; then
+            echo "Žádné změny – commit se neprovádí."
+            exit 0
+          fi
+          git commit -m "Aktualizace CSV s cenami"
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git rebase origin/main
+            if git push origin HEAD:main; then
+              echo "Změny byly úspěšně odeslány."
+              exit 0
+            fi
+            echo "Push se nezdařil, opakuji pokus $attempt."
+            sleep 5
+          done
+          echo "Nepodařilo se odeslat změny."
+          exit 1
