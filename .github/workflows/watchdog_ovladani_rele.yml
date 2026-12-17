@@ -1,54 +1,31 @@
+
 name: watchdog_ovladani_rele
+concurrency:
+  group: watchdog_ovladani_rele
+  cancel-in-progress: false
 on:
-#  schedule:
-#    - cron: "10 23 * * *" # 0:10 SEČ (následující den) / 1:10 SELČ (následující den)
-#    - cron: "10 15 * * *" # 16:10 SEČ / 17:10 SELČ
-#    - cron: "0 8 * * *"   # 09:00 SEČ / 10:00 SELČ
   workflow_dispatch:
 permissions:
-  contents: write
+  actions: write
 jobs:
   watchdog:
     runs-on: ubuntu-22.04
+    timeout-minutes: 290
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.11"
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install requests pandas openpyxl matplotlib
+      - name: Record start time
+        id: start_time
+        run: echo "started_at=$(date +%s)" >> "$GITHUB_OUTPUT"
       - name: Show current time
         run: |
           echo "Aktuální UTC čas:   $(date '+%d.%m.%Y %H:%M:%S %Z')"
           echo "Aktuální Praha čas: $(TZ=Europe/Prague date '+%d.%m.%Y %H:%M:%S %Z')"
-      - name: Download OTE data
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: |
-          python stahni_data.py
-      - name: Commit OTE data
-        run: |
-          git config --global user.name "github-actions"
-          git config --global user.email "github-actions@github.com"
-          git add ceny_ote.csv
-          git commit -m "Aktualizace CSV s cenami" \
-            || echo "Žádná změna – commit se neprovádí."
-          git push \
-            || echo "Nic k pushnutí."
       - name: Check if ovladani_rele is running
         env:
-          GH_TOKEN: ${{ secrets.MY_PAT }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
         run: |
           zjisti_behy() {
-            curl -s \
+            curl -fsS \
               -H "Authorization: Bearer $GH_TOKEN" \
               -H "Accept: application/vnd.github+json" \
               "https://api.github.com/repos/$REPO/actions/workflows/ovladani_rele.yml/runs?status=in_progress" \
@@ -63,10 +40,11 @@ jobs:
             echo "Druhá kontrola: $RUNNING2 běžících runů"
             if [ "$RUNNING2" -eq 0 ]; then
               echo "Potvrzeno - ovladani_rele neběží. Spouštím workflow."
-              curl -s -X POST \
+              curl -fsS -X POST \
                 -H "Authorization: Bearer $GH_TOKEN" \
                 -H "Accept: application/vnd.github+json" \
-                https://api.github.com/repos/$REPO/actions/workflows/ovladani_rele.yml/dispatches \
+                -H "Content-Type: application/json" \
+                "https://api.github.com/repos/$REPO/actions/workflows/ovladani_rele.yml/dispatches" \
                 -d '{"ref":"main"}'
             else
               echo "Mezitím byl nalezen běžící run. Nic nespouštím."
@@ -74,3 +52,19 @@ jobs:
           else
             echo "ovladani_rele již běží. Nic nespouštím."
           fi
+      - name: Wait until 4 hours from start
+        env:
+          STARTED_AT: ${{ steps.start_time.outputs.started_at }}
+        run: python3 -c "import os,time; target=int(os.environ['STARTED_AT'])+14400; remaining=max(0,target-time.time()); print(f'Čekám ještě {remaining:.0f} sekund do dalšího watchdogu.'); time.sleep(remaining)"
+      - name: Start next watchdog run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          echo "Spouštím další běh watchdogu."
+          curl -fsS -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Content-Type: application/json" \
+            "https://api.github.com/repos/$REPO/actions/workflows/watchdog_ovladani_rele.yml/dispatches" \
+            -d '{"ref":"main"}'
