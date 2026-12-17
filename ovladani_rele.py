@@ -6,11 +6,12 @@ ovladani_rele.py
 - workflow se spouští s předstihem před další hodinou
 - předstih sepnutí se použije pouze při přechodu OFF → ON
 - ostatní změny proběhnou na začátku příslušné čtvrthodiny
+- po řízení relé se kontrolují naplánované doplňkové úlohy
 """
 import os
 import time
 import threading
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 import requests
 import pandas as pd
@@ -33,6 +34,10 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 POKUSY = 3
 CEKANI_SEKUND = 120
+PRAHA = ZoneInfo("Europe/Prague")
+GITHUB_API = "https://api.github.com"
+OTE_WORKFLOW = "stahni_data_rucne.yml"
+WATCHDOG_WORKFLOW = "watchdog_ovladani_rele.yml"
 # ====== HELPERS ======
 def send_telegram(text: str):
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
@@ -44,14 +49,27 @@ def send_telegram(text: str):
         requests.post(url, data=data, timeout=15)
     except Exception as e:
         print(f"Telegram error [{type(e).__name__}]: {e}")
+def github_headers():
+    if not GITHUB_TOKEN:
+        raise RuntimeError("Chybí GITHUB_TOKEN.")
+    return {"Authorization": f"Bearer {GITHUB_TOKEN}","Accept": "application/vnd.github+json","X-GitHub-Api-Version": "2022-11-28"}
+def github_request(method, endpoint, **kwargs):
+    if not GITHUB_REPO:
+        raise RuntimeError("Chybí GITHUB_REPOSITORY.")
+    url = f"{GITHUB_API}/repos/{GITHUB_REPO}/{endpoint.lstrip('/')}"
+    response = requests.request(method, url, headers=github_headers(), timeout=30, **kwargs)
+    response.raise_for_status()
+    return response
+def spustit_workflow(workflow):
+    print(f"Spouštím workflow {workflow}.")
+    response = github_request("POST", f"actions/workflows/{workflow}/dispatches", json={"ref": "main"})
+    if response.status_code == 204:
+        print(f"Workflow {workflow} bylo úspěšně zařazeno ke spuštění.")
+    else:
+        print(f"Workflow {workflow}: GitHub API vrátilo HTTP {response.status_code}.")
 def spustit_dalsi_beh():
-    if not GITHUB_TOKEN or not GITHUB_REPO:
-        print("Chybí GITHUB_TOKEN nebo GITHUB_REPOSITORY – nelze spustit další běh.")
-        return
     try:
-        url = f"https://api.github.com/repos/{GITHUB_REPO}/actions/workflows/{GITHUB_WORKFLOW}/dispatches"
-        headers = {"Authorization": f"Bearer {GITHUB_TOKEN}","Accept": "application/vnd.github+json"}
-        requests.post(url, headers=headers, json={"ref": "main"}, timeout=30)
+        spustit_workflow(GITHUB_WORKFLOW)
     except Exception as e:
         print(f"Nelze spustit další workflow [{type(e).__name__}]: {e}")
 def commitni_posledni_stav():
@@ -84,7 +102,7 @@ def uloz_posledni_stav(stav: int):
         print(f"Nelze zapsat {POSLEDNI_STAV_SOUBOR} [{type(e).__name__}]: {e}")
 # ====== ŘÍZENÍ ČASU A CENY ======
 def urci_rizenou_ctvrthodinu(predstih=False):
-    now = datetime.now(ZoneInfo("Europe/Prague"))
+    now = datetime.now(PRAHA)
     if predstih:
         cil = now + timedelta(minutes=PREDSTIH_MINUT)
     else:
@@ -196,7 +214,7 @@ def main_cycle(predstih=False):
             print(f"--- Pokus {pokus}/{POKUSY} ---")
             if ctl.publish_and_wait_confirmation(desired_payload, CEKANI_SEKUND):
                 success = True
-                cas = datetime.now(ZoneInfo("Europe/Prague")).strftime("%H:%M")
+                cas = datetime.now(PRAHA).strftime("%H:%M")
                 if posledni_stav != desired_payload_int:
                     send_telegram(f"<b>Relé {akce_text}</b> ({cas}).")
                 else:
@@ -205,7 +223,7 @@ def main_cycle(predstih=False):
                 break
             print(f"Nepotvrzeno, pokus {pokus}")
         if not success:
-            cas = datetime.now(ZoneInfo("Europe/Prague")).strftime("%H:%M")
+            cas = datetime.now(PRAHA).strftime("%H:%M")
             send_telegram(f"<b>Relé nereaguje</b> ({cas}).")
     except Exception as e:
         print(f"Chyba [{type(e).__name__}]: {e}")
@@ -216,10 +234,110 @@ def main_cycle(predstih=False):
                 ctl.disconnect()
             except Exception:
                 pass
+# ====== DOPLŇKOVÉ ÚLOHY GITHUB ACTIONS ======
+def cilova_ctvrthodina(predstih=False):
+    cil = datetime.now(PRAHA)
+    if predstih:
+        cil += timedelta(minutes=PREDSTIH_MINUT)
+    minuta = (cil.minute // 15) * 15
+    return cil.replace(minute=minuta, second=0, microsecond=0)
+def zkontroluj_watchdog():
+    print(f"Kontroluji, zda běží workflow {WATCHDOG_WORKFLOW}.")
+    response = github_request("GET", f"actions/workflows/{WATCHDOG_WORKFLOW}/runs", params={"per_page": 100})
+    behy = response.json().get("workflow_runs", [])
+    aktivni = [beh for beh in behy if beh.get("status") != "completed"]
+    if aktivni:
+        print(f"Watchdog již běží nebo čeká ve frontě ({len(aktivni)} běhů) – nový nespouštím.")
+        for beh in aktivni[:5]:
+            print(f"Watchdog run {beh.get('id')}: status={beh.get('status')}.")
+        return
+    print("Nebyl nalezen žádný aktivní běh watchdogu.")
+    spustit_workflow(WATCHDOG_WORKFLOW)
+def stahni_ote():
+    print("Spouštím workflow pro kontrolu a případné stažení nových dat OTE.")
+    spustit_workflow(OTE_WORKFLOW)
+def uklid_historii_actions():
+    print("Začíná týdenní čištění historie GitHub Actions.")
+    ted = datetime.now(timezone.utc)
+    hranice = ted - timedelta(days=7)
+    vsechny_behy = []
+    strana = 1
+    while True:
+        response = github_request("GET", "actions/runs", params={"per_page": 100, "page": strana})
+        behy = response.json().get("workflow_runs", [])
+        vsechny_behy.extend(behy)
+        if len(behy) < 100:
+            break
+        strana += 1
+    print(f"Načteno {len(vsechny_behy)} běhů workflow.")
+    zaseknute = []
+    for beh in vsechny_behy:
+        vytvoreno = datetime.fromisoformat(beh["created_at"].replace("Z", "+00:00"))
+        if beh.get("status") != "completed" and vytvoreno < hranice:
+            zaseknute.append(beh)
+    for beh in zaseknute:
+        run_id = beh["id"]
+        print(f"Ruším starý nedokončený běh {run_id} ({beh.get('name')}).")
+        try:
+            github_request("POST", f"actions/runs/{run_id}/cancel")
+            time.sleep(1)
+            github_request("DELETE", f"actions/runs/{run_id}")
+            print(f"Starý nedokončený běh {run_id} byl odstraněn.")
+        except Exception as e:
+            print(f"Nelze zrušit nebo odstranit běh {run_id} [{type(e).__name__}]: {e}")
+    skupiny = {}
+    for beh in vsechny_behy:
+        skupiny.setdefault(beh.get("path", ""), []).append(beh)
+    ke_smazani = []
+    for cesta, behy in skupiny.items():
+        serazene = sorted(behy, key=lambda x: x.get("created_at", ""), reverse=True)
+        for beh in serazene[10:]:
+            if beh.get("status") != "completed":
+                continue
+            vytvoreno = datetime.fromisoformat(beh["created_at"].replace("Z", "+00:00"))
+            if vytvoreno < hranice:
+                ke_smazani.append(beh)
+    for beh in ke_smazani:
+        run_id = beh["id"]
+        print(f"Mažu dokončený běh starší 7 dní: {run_id} ({beh.get('name')}).")
+        try:
+            github_request("DELETE", f"actions/runs/{run_id}")
+            print(f"Běh {run_id} byl odstraněn.")
+        except Exception as e:
+            print(f"Nelze odstranit běh {run_id} [{type(e).__name__}]: {e}")
+    print(f"Čištění dokončeno. Starých nedokončených běhů k odstranění: {len(zaseknute)}; dokončených běhů k odstranění: {len(ke_smazani)}.")
+def proved_doplnkove_ukoly(cil):
+    print(f"Kontrola doplňkových úloh po řízení relé pro čtvrthodinu {cil.strftime('%d.%m.%Y %H:%M')}.")
+    provedena_uloha = False
+    if cil.minute == 30 and cil.hour in (0, 3):
+        provedena_uloha = True
+        try:
+            stahni_ote()
+        except Exception as e:
+            print(f"Chyba při spouštění OTE workflow [{type(e).__name__}]: {e}")
+    if cil.minute == 30 and cil.hour in (1, 7, 13, 19):
+        provedena_uloha = True
+        try:
+            zkontroluj_watchdog()
+        except Exception as e:
+            print(f"Chyba při kontrole watchdogu [{type(e).__name__}]: {e}")
+    cil_utc = cil.astimezone(timezone.utc)
+    if cil_utc.weekday() == 6 and cil_utc.hour == 3 and cil_utc.minute == 0:
+        provedena_uloha = True
+        try:
+            uklid_historii_actions()
+        except Exception as e:
+            print(f"Chyba při týdenním čištění Actions [{type(e).__name__}]: {e}")
+    if not provedena_uloha:
+        print("Pro tuto čtvrthodinu není naplánována žádná doplňková úloha.")
+def proved_cyklus(predstih=False):
+    cil = cilova_ctvrthodina(predstih)
+    main_cycle(predstih=predstih)
+    proved_doplnkove_ukoly(cil)
 # ====== ČASOVÉ FUNKCE ======
 def cekej_do_casoveho_bodu(target_dt):
     while True:
-        now = datetime.now(ZoneInfo("Europe/Prague"))
+        now = datetime.now(PRAHA)
         delta = (target_dt - now).total_seconds()
         if delta <= 0:
             break
@@ -231,21 +349,21 @@ def cekej_do_casoveho_bodu(target_dt):
             time.sleep(1)
 def dalsi_ctvrthodina(now=None):
     if now is None:
-        now = datetime.now(ZoneInfo("Europe/Prague"))
+        now = datetime.now(PRAHA)
     minuta = ((now.minute // 15) + 1) * 15
     if minuta >= 60:
         return (now + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
     return now.replace(minute=minuta, second=0, microsecond=0)
 def dalsi_cela_hodina(now=None):
     if now is None:
-        now = datetime.now(ZoneInfo("Europe/Prague"))
+        now = datetime.now(PRAHA)
     return (now + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
 # ====== START PROGRAMU ======
 if __name__ == "__main__":
-    now = datetime.now(ZoneInfo("Europe/Prague"))
+    now = datetime.now(PRAHA)
     if now.minute <= DO_KDY_PLATI_NOVA_HODINA:
         print("Workflow spuštěn v nové hodině – první cyklus se spustí ihned.")
-        main_cycle(predstih=False)
+        proved_cyklus(predstih=False)
     else:
         next_quarter = dalsi_ctvrthodina(now)
         rozhodovaci_cas = next_quarter - timedelta(minutes=PREDSTIH_MINUT)
@@ -254,23 +372,23 @@ if __name__ == "__main__":
             cekej_do_casoveho_bodu(rozhodovaci_cas)
             if rozhodni_spusteni_cyklu():
                 print("První cyklus spuštěn s předstihem.")
-                main_cycle(predstih=True)
+                proved_cyklus(predstih=True)
             else:
                 print("Předstih není potřeba, čekám na začátek čtvrthodiny.")
                 cekej_do_casoveho_bodu(next_quarter)
-                main_cycle(predstih=False)
+                proved_cyklus(predstih=False)
         else:
             print("Jsme mezi rozhodovacím časem a začátkem čtvrthodiny.")
             if rozhodni_spusteni_cyklu():
                 print("OFF → ON potvrzeno, spouštím ihned.")
-                main_cycle(predstih=False)
+                proved_cyklus(predstih=False)
             else:
                 print("Předstih není potřeba, čekám na začátek čtvrthodiny.")
                 cekej_do_casoveho_bodu(next_quarter)
-                main_cycle(predstih=False)
+                proved_cyklus(predstih=False)
     # ====== DALŠÍ CYKLY V HODINĚ ======
     while True:
-        now = datetime.now(ZoneInfo("Europe/Prague"))
+        now = datetime.now(PRAHA)
         next_cycle = dalsi_ctvrthodina(now)
         if next_cycle.hour != now.hour:
             break
@@ -279,15 +397,15 @@ if __name__ == "__main__":
         cekej_do_casoveho_bodu(rozhodovaci_cas)
         if rozhodni_spusteni_cyklu():
             print("Cyklus spuštěn s předstihem.")
-            main_cycle(predstih=True)
+            proved_cyklus(predstih=True)
         else:
             print(f"Čekám na začátek čtvrthodiny {next_cycle.strftime('%H:%M:%S')}")
             cekej_do_casoveho_bodu(next_cycle)
-            main_cycle(predstih=False)
+            proved_cyklus(predstih=False)
     # ====== SPUŠTĚNÍ DALŠÍHO WORKFLOW ======
-now = datetime.now(ZoneInfo("Europe/Prague"))
-commitni_posledni_stav()
-trigger_time = dalsi_cela_hodina(now) - timedelta(minutes=12)
-print(f"Čekám do spuštění dalšího workflow {trigger_time.strftime('%H:%M:%S')}")
-cekej_do_casoveho_bodu(trigger_time)
-spustit_dalsi_beh()
+    now = datetime.now(PRAHA)
+    commitni_posledni_stav()
+    trigger_time = dalsi_cela_hodina(now) - timedelta(minutes=12)
+    print(f"Čekám do spuštění dalšího workflow {trigger_time.strftime('%H:%M:%S')}")
+    cekej_do_casoveho_bodu(trigger_time)
+    spustit_dalsi_beh()
